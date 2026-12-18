@@ -1,0 +1,4 @@
+geniffy
+streamlit
+google-genai
+python-dotenv
