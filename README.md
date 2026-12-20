@@ -65,7 +65,7 @@ We built this to manage our own real scholarship, academic, and KYC applications
 
 ## How it works
 
-[Architecture](docs/architecture.png)
+[Architecture](docs/architecture.png.png)
 
 When a user signs in, **Streamlit (`app.py`)** connects to their isolated **Geniffy memory space (`client.space`)**. Document uploads are verified for account-holder name consistency (using **Google Gemini Vision** for images and text parsing for PDFs/TXT) and 6-month expiration rules before being indexed in **Geniffy** (`memories.add` / `add_file`). When preparing a new form, Geniffy retrieves stored facts (`mem.ask`) to output verified entries and attachment alerts—and when an outdated file is replaced, `mem.forget()` removes stale records from active memory.
 
