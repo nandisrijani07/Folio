@@ -542,24 +542,18 @@ if nav == "Home & New Form":
     if not memory_enabled:
         st.warning("Memory Shield is currently OFF. Stored documents, past forms, and personalized autofill are hidden until you turn Memory Shield ON.")
 
-    if memory_enabled:
-        needs_update = [d for d in st.session_state.docs_vault if d["status"] == "Needs Update"]
-        for alert_doc in needs_update:
-            st.warning(f"Update Needed: **{alert_doc['type']}** — {alert_doc['note']}")
-
-    st.subheader("Past Forms Filled")
+    st.subheader("Recent Form Filled")
     if not memory_enabled:
-        st.info("Past forms are hidden while Memory Shield is OFF.")
+        st.info("Recent form activity is hidden while Memory Shield is OFF.")
     elif not st.session_state.submitted_forms:
-        st.info("No past forms saved yet.")
+        st.info("No forms filled yet.")
     else:
-        for sf in reversed(st.session_state.submitted_forms[-3:]):
-            st.markdown(
-                f"<div class='folder-tile' style='background:#FFFFFF !important;'><strong>{sf['portal']}</strong> &nbsp;<span class='pill-ok'>Completed · {sf['date']}</span><br>"
-                f"<span style='font-size:0.88rem;color:#374151;'>Applicant: {sf['name']} · {sf['docs']}</span></div>",
-                unsafe_allow_html=True
-            )
-
+        latest = st.session_state.submitted_forms[-1]
+        st.markdown(
+            f"<div class='folder-tile' style='background:#FFFFFF !important;'><strong>{latest['portal']}</strong> &nbsp;<span class='pill-ok'>Latest · {latest['date']}</span><br>"
+            f"<span style='font-size:0.88rem;color:#374151;'>Applicant: {latest['name']} · {latest['docs']}</span></div>",
+            unsafe_allow_html=True
+        )
 
     st.write("")
     st.subheader("Fill a New Form")
@@ -643,21 +637,33 @@ if nav == "Home & New Form":
                         with st.spinner("Saving form..."):
                             src = mem.memories.add(rec)
                             mem.sources.wait(src.id)
+                        doc_lines = [
+                            f"- **[{d['status']}] {d['type']}** — Name: `{d['name']}` | Date: `{d['date']}` | File: `{d['file_name']}`"
+                            for d in st.session_state.docs_vault
+                        ]
+                        docs_report = "\n".join(doc_lines) if doc_lines else "- No vault documents attached."
+
+                        auto_breakdown = (
+                            f"### 1. Required Files to Attach\n{docs_report}\n\n"
+                            f"### 2. Exact Details to Fill In\n"
+                            f"- **Applicant Full Name:** `{st.session_state.user_name}`\n"
+                            f"- **Form / Portal:** `{new_form_title.strip()}`\n"
+                            f"- **Notes / Fields:** `{extra_form_text or 'All standard fields matched with verified vault records.'}`"
+                        )
+                        final_breakdown = st.session_state.get("last_prep_output") or auto_breakdown
+
                         st.session_state.submitted_forms.append({
                             "portal": new_form_title.strip(),
                             "name": st.session_state.user_name,
-                            "docs": "Verified Vault Docs",
+                            "docs": f"{len(st.session_state.docs_vault)} Vault Doc(s)",
+                            "docs_report": docs_report,
+                            "prep_notes": final_breakdown,
                             "date": now_str
                         })
-                        st.session_state.history_log.append({
-                            "time": datetime.now().strftime("%d %b, %I:%M %p"),
-                            "action": f"Saved form **{new_form_title.strip()}** for **{st.session_state.user_name}**"
-                        })
-                        st.session_state.last_activity = time_str
-                        save_user_cache()
-                        st.rerun()
+                        st.session_state.last_prep_output = ""
                     except Exception:
                         st.error("Could not save form right now. Please try again.")
+
 # ==========================================
 # VIEW 2: MY DOCUMENTS
 # ==========================================
@@ -689,43 +695,74 @@ elif nav == "My Documents":
                 if not doc_name.strip():
                     st.warning("Enter the name printed on the document.")
                 else:
-                    with st.spinner("Scanning file content, name match & expiration date..."):
+                    with st.spinner("Verifying document owner, name match & expiration date..."):
                         date_low = doc_issue_date.lower()
                         note_low = doc_extra.lower()
-                        entered_name_clean = doc_name.strip().lower()
-                        account_name_clean = st.session_state.user_name.strip().lower()
+                        entered_name_clean = re.sub(r"\s+", " ", doc_name.strip().lower())
+                        account_name_clean = re.sub(r"\s+", " ", st.session_state.user_name.strip().lower())
+                        account_parts = [p for p in account_name_clean.split() if len(p) > 2]
+
                         is_outdated = False
                         reason = ""
-
-                        # Extract raw text from uploaded PDF/TXT if present
                         extracted_file_text = ""
-                        if doc_file is not None:
-                            raw_bytes = doc_file.getvalue()
-                            if doc_file.name.lower().endswith(".txt"):
-                                extracted_file_text = raw_bytes.decode("utf-8", errors="ignore").lower()
-                            elif doc_file.name.lower().endswith(".pdf"):
-                                # Extract readable ASCII/UTF-8 strings from PDF stream
-                                extracted_file_text = re.sub(r"[^a-zA-Z0-9\s\.\-\/]", " ", raw_bytes.decode("latin-1", errors="ignore")).lower()
 
-                        # 1. Check if text box name mismatches account holder
-                        if entered_name_clean != account_name_clean and account_name_clean not in entered_name_clean:
+                        # 1. Check if the Name on Document box matches the signed-in account holder
+                        if entered_name_clean != account_name_clean:
                             is_outdated = True
-                            reason = f"Name mismatch: Document is for '{doc_name.strip()}', but account belongs to '{st.session_state.user_name}'."
-                        # 2. Check if uploaded PDF/TXT contains readable text that does NOT include the account holder's name
-                        elif len(extracted_file_text.strip()) > 25 and account_name_clean not in extracted_file_text:
-                            is_outdated = True
-                            reason = f"Wrong document owner: Uploaded file '{doc_file.name}' does not match '{st.session_state.user_name}'."
+                            reason = f"Name mismatch: Entered '{doc_name.strip()}', which does not match account holder '{st.session_state.user_name}'."
+
+                        # 2. If a file is uploaded, verify the file itself actually belongs to the signed-in account holder
+                        elif doc_file is not None:
+                            fname_low = doc_file.name.lower()
+                            raw_bytes = doc_file.getvalue()
+
+                            if fname_low.endswith(".txt"):
+                                extracted_file_text = raw_bytes.decode("utf-8", errors="ignore").lower()
+                                if not all(p in extracted_file_text for p in account_parts):
+                                    is_outdated = True
+                                    reason = f"Wrong document owner: Text inside '{doc_file.name}' does not match '{st.session_state.user_name}'."
+
+                            elif fname_low.endswith(".pdf"):
+                                extracted_file_text = re.sub(r"[^a-zA-Z0-9\s\.\-\/]", " ", raw_bytes.decode("latin-1", errors="ignore")).lower()
+                                if len(extracted_file_text.strip()) > 15 and not all(p in extracted_file_text for p in account_parts):
+                                    is_outdated = True
+                                    reason = f"Wrong document owner: PDF '{doc_file.name}' does not belong to '{st.session_state.user_name}'."
+
+                            elif fname_low.endswith((".png", ".jpg", ".jpeg")):
+                                try:
+                                    import io
+                                    pil_img = Image.open(io.BytesIO(raw_bytes))
+                                    ocr_resp = ai_client.models.generate_content(
+                                        model="gemini-3.5-flash-lite",
+                                        contents=[
+                                            "Extract ONLY the full name of the person printed on this document image. If no person name is visible, reply NO_NAME.",
+                                            pil_img
+                                        ]
+                                    )
+                                    found_name = (ocr_resp.text or "").strip()
+                                    extracted_file_text = found_name.lower()
+                                    if "no_name" in extracted_file_text or not found_name:
+                                        is_outdated = True
+                                        reason = f"Could not verify owner name on '{doc_file.name}'."
+                                    elif not all(p in extracted_file_text for p in account_parts):
+                                        is_outdated = True
+                                        reason = f"Name mismatch: Document shows '{found_name}', not '{st.session_state.user_name}'."
+                                except Exception:
+                                    is_outdated = True
+                                    reason = f"Owner mismatch: '{doc_file.name}' could not be verified for {st.session_state.user_name}."
+
                         # 3. Check 6-month Income Certificate expiration
-                        elif "income" in doc_type.lower() and any(m in date_low for m in ["jan", "feb", "mar", "apr", "may", "jun", "2025", "expired"]):
+                        if not is_outdated and "income" in doc_type.lower() and any(m in date_low or m in extracted_file_text for m in ["jan", "feb", "mar", "apr", "may", "jun", "2025", "expired"]):
                             is_outdated = True
                             reason = "Income Certificate is older than 6 months (expired)."
+
                         # 4. Check abbreviation / manual mismatch notes
-                        elif "md." in entered_name_clean or any(w in note_low for w in ["mismatch", "expired", "old", "wrong", "mistake"]):
+                        if not is_outdated and ("md." in entered_name_clean or "md." in extracted_file_text or any(w in note_low for w in ["mismatch", "expired", "old", "wrong", "mistake"])):
                             is_outdated = True
                             reason = doc_extra or "Document mismatch or issue detected — update required."
 
                         status_label = "Needs Update" if is_outdated else "Up to Date"
-                        note_display = reason if is_outdated else (doc_extra or "Verified & matches account holder.")
+                        note_display = reason if is_outdated else (doc_extra or f"Verified & matches {st.session_state.user_name}.")
                         try:
                             fact = f"Document [{doc_type}]: Name='{doc_name.strip()}', Date='{doc_issue_date}', Status='{status_label}', Note='{note_display}'."
                             src = mem.memories.add(fact)
@@ -795,58 +832,54 @@ elif nav == "My Documents":
                     st.markdown(f"**Printed Name:** `{d['name']}` &nbsp;|&nbsp; **Issue Date:** `{d['date']}`")
                     st.markdown(f"**Source File:** `{d['file_name']}` &nbsp;|&nbsp; **Status:** `{d['status']}`")
                     st.caption(f"Verification Note: {d['note']}")
-                    st.download_button(
-                        "Download Verified Copy",
-                        data=f"Document: {d['type']}\nPrinted Name: {d['name']}\nIssue Date: {d['date']}\nStatus: {d['status']}\nNote: {d['note']}",
-                        file_name=f"{re.sub(r'[^a-zA-Z0-9]+', '_', d['type'])}.txt",
-                        key=f"vault_dl_{idx}"
-                    )
-
+                   
                     if d["status"] == "Needs Update":
                         st.divider()
-                        new_name = st.text_input("Updated Name", value=st.session_state.user_name, key=f"upd_name_{idx}")
-                        new_date = st.text_input("New Issue Date", placeholder="e.g., Issued 20 Dec 2026", key=f"upd_date_{idx}")
                         new_file = st.file_uploader("Upload Replacement File", type=["pdf", "txt", "png", "jpg", "jpeg"], key=f"upd_file_{idx}")
                         if st.button("Replace File Now", key=f"upd_btn_{idx}", type="primary"):
-                            with st.spinner("Replacing outdated file in Geniffy..."):
-                                try:
-                                    if d.get("source_id"):
-                                        try:
-                                            mem.forget(d["source_id"])
-                                        except Exception:
-                                            pass
-                                    updated_fact = f"Document [{d['type']}]: Name='{new_name.strip()}', Date='{new_date}', Status='Up to Date'."
-                                    new_src = mem.memories.add(updated_fact)
-                                    mem.sources.wait(new_src.id)
-                                    rep_path = d.get("file_path", "")
-                                    rep_mime = d.get("mime", "application/octet-stream")
-                                    if new_file is not None:
+                            if new_file is None:
+                                st.warning("Please select a replacement file first.")
+                            else:
+                                with st.spinner("Replacing outdated file in Geniffy..."):
+                                    try:
+                                        if d.get("source_id"):
+                                            try:
+                                                mem.forget(d["source_id"])
+                                            except Exception:
+                                                pass
+                                        rep_date = datetime.now().strftime("Verified %d %b %Y")
+                                        updated_fact = f"Document [{d['type']}]: Name='{st.session_state.user_name}', Date='{rep_date}', Status='Up to Date'."
+                                        new_src = mem.memories.add(updated_fact)
+                                        mem.sources.wait(new_src.id)
+
                                         os.makedirs("uploaded_vault_files", exist_ok=True)
                                         safe_fname = f"{st.session_state.user_space}_{new_file.name}"
                                         rep_path = os.path.abspath(os.path.join("uploaded_vault_files", safe_fname))
                                         with open(rep_path, "wb") as f:
                                             f.write(new_file.getvalue())
                                         rep_mime = new_file.type or "application/octet-stream"
-                                    st.session_state.docs_vault[idx] = {
-                                        "type": d["type"],
-                                        "name": new_name.strip(),
-                                        "date": new_date,
-                                        "status": "Up to Date",
-                                        "note": f"Replaced & verified on {datetime.now().strftime('%d %b %Y')}",
-                                        "source_id": new_src.id,
-                                        "file_name": new_file.name if new_file else d["file_name"],
-                                        "file_path": rep_path, 
-                                        "mime": rep_mime                                   
-                                    }
-                                    st.session_state.history_log.append({
-                                        "time": datetime.now().strftime("%d %b, %I:%M %p"),
-                                        "action": f"Replaced **{d['type']}** with updated file ({new_date})"
-                                    })
-                                    st.session_state.last_activity = datetime.now().strftime("Today, %I:%M %p")
-                                    save_user_cache()
-                                    st.rerun()
-                                except Exception:
-                                    st.error("File replacement failed. Please try again.")
+
+                                        st.session_state.docs_vault[idx] = {
+                                            "type": d["type"],
+                                            "name": st.session_state.user_name,
+                                            "date": rep_date,
+                                            "status": "Up to Date",
+                                            "note": f"Replaced & verified on {datetime.now().strftime('%d %b %Y')}",
+                                            "source_id": new_src.id,
+                                            "file_name": new_file.name,
+                                            "file_path": rep_path,
+                                            "mime": rep_mime
+                                        }
+                                        st.session_state.history_log.append({
+                                            "time": datetime.now().strftime("%d %b, %I:%M %p"),
+                                            "action": f"Replaced **{d['type']}** with `{new_file.name}`"
+                                        })
+                                        st.session_state.last_activity = datetime.now().strftime("Today, %I:%M %p")
+                                        save_user_cache()
+                                        st.rerun()
+                                    except Exception:
+                                        st.error("File replacement failed. Please try again.")
+
 # ==========================================
 # VIEW 3: PAST FORMS FILLED
 # ==========================================
@@ -857,12 +890,19 @@ elif nav == "Past Forms Filled":
     elif not st.session_state.submitted_forms:
         st.info("No forms saved yet.")
     else:
-        for sf in reversed(st.session_state.submitted_forms):
+        for idx_f, sf in enumerate(reversed(st.session_state.submitted_forms)):
             st.markdown(
-                f"<div class='folder-tile'><strong>{sf['portal']}</strong> &nbsp;<span class='pill-ok'>{sf['date']}</span><br>"
-                f"<span style='font-size:0.9rem;'>Applicant: {sf['name']} · Docs: {sf['docs']}</span></div>",
+                f"<div class='folder-tile' style='background:#FFFFFF !important;'><strong>{sf['portal']}</strong> &nbsp;<span class='pill-ok'>Completed · {sf['date']}</span><br>"
+                f"<span style='font-size:0.9rem;'>Applicant: {sf['name']} · {sf['docs']}</span></div>",
                 unsafe_allow_html=True
             )
+            with st.expander(f"View Form Details — {sf['portal']}"):
+                st.markdown(f"**Applicant:** `{sf['name']}` &nbsp;|&nbsp; **Submitted Date:** `{sf['date']}`")
+                st.divider()
+                st.markdown(sf.get("prep_notes", "No scanned form breakdown saved for this entry."))
+                if sf.get("docs_report"):
+                    st.markdown("#### Documents Snapshot at Submission")
+                    st.markdown(sf["docs_report"])
 
 # ==========================================
 # VIEW 4: UPDATE HISTORY
@@ -874,12 +914,20 @@ elif nav == "Update History":
 
     h_col1, h_col2 = st.columns([1.3, 1])
     with h_col1:
-        st.subheader("Update & Activity History")
-        with st.container(border=True, key="history_card"):
+        hc1, hc2 = st.columns([3, 1])
+        with hc1:
+            st.subheader("Update & Activity History")
+        with hc2:
+            if st.session_state.history_log and st.button("Clear Log", key="clear_hist_btn", use_container_width=True):
+                st.session_state.history_log = []
+                save_user_cache()
+                st.rerun()
+
+        with st.container(border=True, height=350, key="history_card"):
             if not st.session_state.history_log:
-                st.caption("No activity yet.")
+                st.caption("No activity logged yet.")
             else:
-                for entry in reversed(st.session_state.history_log):
+                for entry in reversed(st.session_state.history_log[-15:]):
                     st.markdown(f"- `{entry['time']}` — {entry['action']}")
 
     with h_col2:
