@@ -26,7 +26,7 @@
 
 | | |
 | --- | --- |
-| Video (3 minutes) | [Paste 3-minute demo video link] |
+| Video (3 minutes) | [[Paste 3-minute demo video link](https://photos.app.goo.gl/6bXJ1u5osFUMfCp39)] |
 | Live app | Local Streamlit app (`streamlit run app.py` at `http://localhost:8501`) |
 | Slides (PDF) | [docs/slides.pdf](docs/slides.pdf) |
 | Problem statement | PS-06 · Open Innovation ([all statements](https://studio1hq.com)) |
